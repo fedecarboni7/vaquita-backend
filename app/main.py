@@ -14,6 +14,8 @@ from app.routers.categories import router as categories_router
 from app.routers.chat import router as chat_router
 from app.routers.expenses import router as expenses_router
 from app.routers.import_csv import router as import_csv_router
+from app.routers.notifications import router as notifications_router
+from app.routers.reminders import router as reminders_router
 from app.routers.settings import router as settings_router
 from app.routers.transcribe import router as transcribe_router
 from app.routers.stats import router as stats_router
@@ -48,6 +50,8 @@ app.add_middleware(
 app.include_router(accounts_router)
 app.include_router(auth_router)
 app.include_router(budgets_router)
+app.include_router(reminders_router)
+app.include_router(notifications_router)
 app.include_router(categories_router)
 app.include_router(subcategories_router)
 app.include_router(chat_router)
