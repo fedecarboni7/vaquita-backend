@@ -8,10 +8,41 @@ from app.auth import get_current_user
 from app.database import get_session
 from app.models.user import User
 from app.models.user_api_key import UserApiKey
-from app.schemas.settings import ApiKeyStatusResponse, ApiKeyUpsertRequest
+from app.schemas.settings import (
+    ApiKeyStatusResponse,
+    ApiKeyUpsertRequest,
+    NotificationPreferencesResponse,
+    NotificationPreferencesUpdate,
+)
 from app.services.encryption import encrypt_key
 
 router = APIRouter(prefix="/settings", tags=["settings"])
+
+
+@router.get("/notification-preferences", response_model=NotificationPreferencesResponse)
+async def get_notification_preferences(
+    current_user: User = Depends(get_current_user),
+) -> NotificationPreferencesResponse:
+    return NotificationPreferencesResponse(
+        email_reminders_enabled=current_user.email_reminders_enabled,
+        email_card_alerts_enabled=current_user.email_card_alerts_enabled,
+    )
+
+
+@router.patch("/notification-preferences", response_model=NotificationPreferencesResponse)
+async def update_notification_preferences(
+    body: NotificationPreferencesUpdate,
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> NotificationPreferencesResponse:
+    for field in body.model_fields_set:
+        setattr(current_user, field, getattr(body, field))
+    await session.commit()
+    await session.refresh(current_user)
+    return NotificationPreferencesResponse(
+        email_reminders_enabled=current_user.email_reminders_enabled,
+        email_card_alerts_enabled=current_user.email_card_alerts_enabled,
+    )
 
 
 @router.get("/api-key", response_model=ApiKeyStatusResponse)

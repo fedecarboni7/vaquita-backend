@@ -3,7 +3,7 @@ import uuid
 import csv
 import io
 from calendar import monthrange
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
 
 import filetype
@@ -17,6 +17,7 @@ from app.auth import get_current_user
 from app.database import get_session
 from app.models.account import Account
 from app.models.category import Category
+from app.models.notification import Notification
 from app.models.subcategory import Subcategory
 from app.models.transaction import Transaction, TransactionType
 from app.models.user import User
@@ -410,6 +411,20 @@ async def create_expense(
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> TransactionResponse:
+    linked_notification = None
+    if body.notification_id is not None:
+        if body.type != "expense":
+            raise HTTPException(status_code=400, detail="Una notificación solo puede registrarse como gasto")
+        linked_notification = await session.scalar(
+            select(Notification)
+            .where(Notification.id == body.notification_id, Notification.user_id == current_user.id)
+            .with_for_update()
+        )
+        if linked_notification is None:
+            raise HTTPException(status_code=404, detail="Notificación no encontrada")
+        if linked_notification.type != "reminder" or linked_notification.status != "pending":
+            raise HTTPException(status_code=409, detail="La notificación no está pendiente de registro")
+
     if body.subcategory_id:
         subcategory = await _get_subcategory(session, current_user, body.subcategory_id)
         if body.category_id:
@@ -520,6 +535,12 @@ async def create_expense(
         )
         session.add(transaction)
         created_transaction_id = transaction.id
+
+    if linked_notification is not None:
+        await session.flush()
+        linked_notification.status = "registered"
+        linked_notification.transaction_id = created_transaction_id
+        linked_notification.resolved_at = datetime.now(timezone.utc)
 
     await session.commit()
     return await _get_transaction_for_user(session, current_user, created_transaction_id)
