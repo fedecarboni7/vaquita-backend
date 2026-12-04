@@ -7,6 +7,7 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 EmailSender = Callable[[str, str, str, str], Awaitable[None]]
+EmailResultSender = Callable[[str, str, str, str], Awaitable[bool]]
 
 
 async def send_email(to: str, subject: str, html: str, text: str) -> None:
@@ -38,6 +39,15 @@ async def send_email_safely(sender: EmailSender, to: str, subject: str, html: st
         await sender(to, subject, html, text)
     except Exception:
         logger.exception("No se pudo enviar el email de asunto %s a %s", subject, to)
+
+
+async def send_email_result(to: str, subject: str, html: str, text: str) -> bool:
+    try:
+        await send_email(to, subject, html, text)
+    except Exception:
+        logger.exception("No se pudo enviar el email")
+        return False
+    return True
 
 
 async def get_email_sender() -> EmailSender:

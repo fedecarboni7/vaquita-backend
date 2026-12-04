@@ -13,3 +13,15 @@ class ApiKeyStatusResponse(BaseModel):
 
     provider: ApiKeyProvider | None = None
     has_key: bool
+
+
+class NotificationPreferencesResponse(BaseModel):
+    email_reminders_enabled: bool
+    email_card_alerts_enabled: bool
+
+
+class NotificationPreferencesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email_reminders_enabled: bool | None = None
+    email_card_alerts_enabled: bool | None = None

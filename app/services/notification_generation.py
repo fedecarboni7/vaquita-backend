@@ -52,7 +52,7 @@ async def generate_pending_notifications(
 
     for account in accounts:
         due_date = account.payment_due_date
-        if due_date is None or not current_day - timedelta(days=5) <= due_date <= current_day:
+        if due_date is None or not current_day <= due_date <= current_day + timedelta(days=5):
             continue
         statement = (
             insert(Notification)

@@ -78,6 +78,29 @@ Para habilitar el envío de emails configurá `BREVO_API_KEY`, `MAIL_FROM_EMAIL`
 
 ---
 
+## Recordatorios y emails diarios
+
+Los usuarios pueden activar desde Configuración dos preferencias independientes, desactivadas por defecto: emails de recordatorios y emails de vencimientos de tarjetas. Solo se envían a usuarios con el email verificado y únicamente el día del vencimiento, alrededor de las 8:00 (hora de Argentina).
+
+El job diario genera las notificaciones pendientes de cada usuario y arma un único email con los vencimientos del día:
+
+```bash
+# Ejecutar el envío real
+uv run python -m app.jobs.daily_notifications
+
+# Calcular sin enviar ni escribir nada
+uv run python -m app.jobs.daily_notifications --dry-run
+
+# Restringir a un solo usuario
+uv run python -m app.jobs.daily_notifications --only-email persona@example.com
+```
+
+`--dry-run` no ejecuta la generación de notificaciones, no envía emails y no escribe en la base de datos: solo calcula el resumen con las notificaciones pendientes ya existentes. El job imprime en stdout un resumen con cantidades (procesados, enviados, omitidos por motivo y fallidos), sin nombres, emails, títulos ni montos.
+
+En producción, el servicio de cron de Railway ejecuta `uv run python -m app.jobs.daily_notifications` con la expresión `0 11 * * *` (UTC), equivalente a las 08:00 en Argentina. El job es idempotente: la tabla `email_digests` guarda un registro por usuario y fecha, y solo se inserta después de un envío exitoso.
+
+---
+
 ## Migraciones
 
 ```bash

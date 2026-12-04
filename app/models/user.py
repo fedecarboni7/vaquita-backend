@@ -37,6 +37,8 @@ class User(Base):
     )
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    email_reminders_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
+    email_card_alerts_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     display_name: Mapped[str | None] = mapped_column(
         String(100),
         nullable=True,

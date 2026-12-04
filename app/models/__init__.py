@@ -4,6 +4,7 @@ from app.models.auth_token import AuthToken
 from app.models.base import Base
 from app.models.budget import Budget
 from app.models.category import Category
+from app.models.email_digest import EmailDigest
 from app.models.notification import Notification
 from app.models.reminder import Reminder
 from app.models.subcategory import Subcategory
@@ -20,6 +21,7 @@ __all__ = [
     "Base",
     "Budget",
     "Category",
+    "EmailDigest",
     "Notification",
     "Reminder",
     "Subcategory",

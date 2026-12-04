@@ -32,6 +32,18 @@ This is the **backend** repo. The frontend is a separate React app.
 
 ---
 
+## Daily notifications job
+
+- `app/jobs/daily_notifications.py` generates each user's pending notifications, builds the daily email digest from pending items due today, and sends it only to verified users with at least one of the two email preferences enabled (both default to `false`).
+- `build_email_digest` in `app/services/email_digest.py` is a pure function: it filters pending notifications by due date and by each preference independently.
+- Run locally with `uv run python -m app.jobs.daily_notifications`. Optional flags: `--dry-run` (compute and report counts without sending, writing, or running notification generation) and `--only-email <address>` (restrict to one user).
+- The script configures INFO logging to stdout so the metadata-only summary (counts by skip reason, never names, emails, titles or amounts) is always visible in Railway logs.
+- The job is idempotent: the `email_digests` table has a unique `(user_id, digest_date)` constraint, and a row is inserted only after a successful send. Failed sends can be retried by re-running the same day.
+- Production uses Railway's cron service with `uv run python -m app.jobs.daily_notifications` on schedule `0 11 * * *` (UTC), which is 08:00 Argentina time. The job computes "today" with `get_argentina_today()`, never the process clock.
+- There is no HTTP endpoint that triggers the job. It exits with a non-zero code if any send fails and logs a single metadata-only summary line.
+
+---
+
 ## Commands
 
 ```bash

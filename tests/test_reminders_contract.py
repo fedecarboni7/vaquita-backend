@@ -2,8 +2,9 @@ from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 
 from app.auth import create_access_token
 from app.database import async_session_factory, engine
@@ -15,7 +16,25 @@ from app.models.reminder import Reminder
 from app.models.subcategory import Subcategory
 from app.models.transaction import Transaction
 from app.models.user import User
+from app.services.notification_generation import generate_pending_notifications
 from app.services.reminder_recurrence import get_argentina_today
+
+
+_created_user_ids: list[UUID] = []
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def cleanup_created_users():
+    _created_user_ids.clear()
+    yield
+    user_ids = list(_created_user_ids)
+    _created_user_ids.clear()
+    if not user_ids:
+        return
+    await engine.dispose()
+    async with async_session_factory() as session:
+        await session.execute(delete(User).where(User.id.in_(user_ids)))
+        await session.commit()
 
 
 async def _create_user(prefix: str) -> User:
@@ -25,6 +44,7 @@ async def _create_user(prefix: str) -> User:
         session.add(user)
         await session.commit()
         await session.refresh(user)
+    _created_user_ids.append(user.id)
     return user
 
 
@@ -174,6 +194,7 @@ async def test_reminder_crud_validation_and_ownership() -> None:
                 due_date=get_argentina_today() - timedelta(days=1),
                 title="Resolved",
                 reminder_id=UUID(reminder["id"]),
+                resolved_at=datetime.now(timezone.utc),
             )
             pending.reminder_id = UUID(reminder["id"])
             session.add_all([pending, resolved])
@@ -215,35 +236,102 @@ async def test_notification_generation_is_idempotent_and_uses_seven_day_lookback
 
 
 @pytest.mark.asyncio
-async def test_card_due_notifications_use_inclusive_window_and_dismiss_stale_dates() -> None:
+async def test_card_due_notifications_use_upcoming_inclusive_window() -> None:
     user = await _create_user("notification-cards")
     today = get_argentina_today()
-    on_edge = await _create_account(user.id, name="Edge Card", due_date=today - timedelta(days=5))
+    await _create_account(user.id, name="Due In Five", due_date=today + timedelta(days=5))
+    await _create_account(user.id, name="Due In Two", due_date=today + timedelta(days=2))
+    await _create_account(user.id, name="Due Tomorrow", due_date=today + timedelta(days=1))
     await _create_account(user.id, name="Due Today", due_date=today)
-    await _create_account(user.id, name="Outside Window", due_date=today - timedelta(days=6))
+    await _create_account(user.id, name="Due In Six", due_date=today + timedelta(days=6))
+    await _create_account(user.id, name="Already Past", due_date=today - timedelta(days=1))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/notifications", headers=_headers(user))
-        assert response.status_code == 200
-        assert {item["title"] for item in response.json()["items"]} == {"Edge Card", "Due Today"}
+
+    assert response.status_code == 200
+    assert {item["title"] for item in response.json()["items"]} == {
+        "Due In Five",
+        "Due In Two",
+        "Due Tomorrow",
+        "Due Today",
+    }
+
+
+@pytest.mark.asyncio
+async def test_card_due_notifications_are_dismissed_when_due_date_changes_or_is_removed() -> None:
+    user = await _create_user("notification-card-dismiss")
+    today = get_argentina_today()
+    changed_account = await _create_account(user.id, name="Changed Card", due_date=today + timedelta(days=2))
+    removed_account = await _create_account(user.id, name="Removed Card", due_date=today + timedelta(days=2))
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.get("/notifications", headers=_headers(user))
+        assert created.status_code == 200
+        assert {item["title"] for item in created.json()["items"]} == {"Changed Card", "Removed Card"}
 
         async with async_session_factory() as session:
-            account = await session.get(Account, on_edge.id)
-            assert account is not None
-            account.payment_due_date = today + timedelta(days=1)
+            changed = await session.get(Account, changed_account.id)
+            removed = await session.get(Account, removed_account.id)
+            assert changed is not None
+            assert removed is not None
+            changed.payment_due_date = today + timedelta(days=10)
+            removed.payment_due_date = None
             await session.commit()
 
         refreshed = await client.get("/notifications", headers=_headers(user))
         assert refreshed.status_code == 200
-        assert {item["title"] for item in refreshed.json()["items"]} == {"Due Today"}
+        assert refreshed.json()["items"] == []
 
     async with async_session_factory() as session:
-        stale = await session.scalar(
-            select(Notification).where(Notification.user_id == user.id, Notification.account_id == on_edge.id)
+        stale_notifications = list(
+            (
+                await session.execute(
+                    select(Notification).where(
+                        Notification.user_id == user.id,
+                        Notification.account_id.in_([changed_account.id, removed_account.id]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
         )
-        assert stale is not None
-        assert stale.status == "dismissed"
-        assert stale.resolved_at is not None
+    assert len(stale_notifications) == 2
+    assert all(notification.status == "dismissed" for notification in stale_notifications)
+    assert all(notification.resolved_at is not None for notification in stale_notifications)
+
+
+@pytest.mark.asyncio
+async def test_overdue_pending_card_due_notification_stays_until_dismissed() -> None:
+    user = await _create_user("notification-overdue")
+    today = get_argentina_today()
+    due_date = today + timedelta(days=2)
+    account = await _create_account(user.id, name="Overdue Card", due_date=due_date)
+
+    async with async_session_factory() as session:
+        await generate_pending_notifications(session, user.id, today=today)
+
+    async with async_session_factory() as session:
+        await generate_pending_notifications(session, user.id, today=due_date + timedelta(days=1))
+
+    async with async_session_factory() as session:
+        notifications = list(
+            (
+                await session.execute(
+                    select(Notification).where(
+                        Notification.user_id == user.id,
+                        Notification.account_id == account.id,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    assert len(notifications) == 1
+    assert notifications[0].status == "pending"
+    assert notifications[0].due_date == due_date
+    assert notifications[0].resolved_at is None
 
 
 @pytest.mark.asyncio
@@ -312,3 +400,39 @@ async def test_expense_registration_is_atomic_and_rejects_foreign_notification()
         untouched = await session.get(Notification, foreign_notification_id)
         assert untouched is not None
         assert untouched.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_reminder_validation_errors_are_spanish() -> None:
+    user = await _create_user("reminder-validation")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        invalid_day = await client.post(
+            "/reminders",
+            json={"title": "Alquiler", "frequency": "monthly", "day_of_month": 32},
+            headers=_headers(user),
+        )
+        invalid_month = await client.post(
+            "/reminders",
+            json={"title": "Alquiler", "frequency": "yearly", "day_of_month": 1, "month": 13},
+            headers=_headers(user),
+        )
+        invalid_amount = await client.post(
+            "/reminders",
+            json={"title": "Alquiler", "amount": "0", "frequency": "monthly", "day_of_month": 1},
+            headers=_headers(user),
+        )
+        invalid_title = await client.post(
+            "/reminders",
+            json={"title": "x" * 256, "frequency": "monthly", "day_of_month": 1},
+            headers=_headers(user),
+        )
+
+    assert invalid_day.status_code == 422
+    assert "El día debe estar entre 1 y 31" in str(invalid_day.json())
+    assert invalid_month.status_code == 422
+    assert "El mes debe estar entre 1 y 12" in str(invalid_month.json())
+    assert invalid_amount.status_code == 422
+    assert "El monto debe ser mayor a 0" in str(invalid_amount.json())
+    assert invalid_title.status_code == 422
+    assert "El título no puede superar 255 caracteres" in str(invalid_title.json())
