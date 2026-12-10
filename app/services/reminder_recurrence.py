@@ -11,6 +11,12 @@ def get_argentina_today() -> date:
     return datetime.now(ARGENTINA_TZ).date()
 
 
+def get_argentina_date(value: datetime) -> date:
+    if value.tzinfo is None:
+        return value.date()
+    return value.astimezone(ARGENTINA_TZ).date()
+
+
 def _created_date(reminder: Reminder) -> date:
     created_at = reminder.created_at
     if created_at.tzinfo is None:

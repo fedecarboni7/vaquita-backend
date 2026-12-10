@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.account import Account
 from app.models.notification import Notification
 from app.models.reminder import Reminder
-from app.services.reminder_recurrence import due_dates_in_range, get_argentina_today
+from app.services.reminder_recurrence import due_dates_in_range, get_argentina_date, get_argentina_today
 
 
 async def generate_pending_notifications(
@@ -83,5 +83,11 @@ async def generate_pending_notifications(
         if account is None or account.payment_due_date != notification.due_date:
             notification.status = "dismissed"
             notification.resolved_at = now
+        elif (
+            notification.read_at is not None
+            and get_argentina_date(notification.read_at) < current_day
+            and (notification.due_date == current_day or notification.snoozed_until == current_day)
+        ):
+            notification.read_at = None
 
     await session.commit()

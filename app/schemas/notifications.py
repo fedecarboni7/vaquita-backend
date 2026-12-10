@@ -24,8 +24,17 @@ class NotificationRead(BaseModel):
     transaction_id: uuid.UUID | None
     created_at: datetime
     resolved_at: datetime | None
+    read_at: datetime | None
+    snoozed_until: date | None
+    is_read: bool
 
 
 class NotificationListResponse(BaseModel):
     items: list[NotificationRead]
     pending_count: int
+    unread_count: int
+
+
+class NotificationCountsResponse(BaseModel):
+    pending_count: int
+    unread_count: int

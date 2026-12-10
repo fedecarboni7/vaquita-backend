@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
 
@@ -18,6 +18,8 @@ def _notification(
     status: str = "pending",
     amount: Decimal | None = None,
     currency: str | None = None,
+    read_at: datetime | None = None,
+    snoozed_until: date | None = None,
 ) -> Notification:
     return Notification(
         id=uuid4(),
@@ -28,6 +30,8 @@ def _notification(
         title=title,
         amount=amount,
         currency=currency,
+        read_at=read_at,
+        snoozed_until=snoozed_until,
     )
 
 
@@ -66,6 +70,44 @@ def test_digest_respects_each_preference_independently() -> None:
         )
         is None
     )
+
+
+def test_digest_includes_read_pending_card_and_excludes_dismissed() -> None:
+    notifications = [
+        _notification(
+            notification_type="card_due",
+            title="Visa",
+            read_at=datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc),
+        ),
+        _notification(notification_type="card_due", title="Mastercard", status="dismissed"),
+    ]
+
+    digest = build_email_digest(
+        notifications,
+        today=TODAY,
+        email_reminders_enabled=False,
+        email_card_alerts_enabled=True,
+    )
+
+    assert digest is not None
+    assert digest.cards == ["Visa"]
+    assert digest.reminders == []
+
+
+def test_digest_includes_snoozed_pending_card_due_today() -> None:
+    notifications = [
+        _notification(notification_type="card_due", title="Visa", snoozed_until=TODAY),
+    ]
+
+    digest = build_email_digest(
+        notifications,
+        today=TODAY,
+        email_reminders_enabled=False,
+        email_card_alerts_enabled=True,
+    )
+
+    assert digest is not None
+    assert digest.cards == ["Visa"]
 
 
 def test_digest_includes_only_pending_items_due_today() -> None:

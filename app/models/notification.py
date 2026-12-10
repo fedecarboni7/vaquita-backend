@@ -54,3 +54,9 @@ class Notification(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    snoozed_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    @property
+    def is_read(self) -> bool:
+        return self.read_at is not None
