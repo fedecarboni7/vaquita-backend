@@ -7,14 +7,17 @@ Backend de [vaquita](https://vaquita.up.railway.app), una app de finanzas person
 ## ¿Qué hace?
 
 - **Chat financiero con IA** — registrá gastos, ingresos y transferencias escribiendo o mandando un audio
+- **Consultas sobre tus datos** — preguntá por totales, promedios o rankings de tus gastos e ingresos; el agente arma una consulta estructurada y Python la ejecuta sobre tus movimientos
 - **Agente LangGraph** — un nodo LLM interpreta el último mensaje y un paso determinístico resuelve el borrador contra las cuentas y categorías reales del usuario
-- **Cálculos determinísticos** — toda la aritmética y lógica de negocio se ejecuta en Python/SQL, no en el LLM
+- **Cálculos determinísticos** — toda la aritmética y lógica de negocio se ejecuta en Python/SQL, no en el LLM; el modelo nunca escribe SQL
 - **BYOK (Bring Your Own Key)** — soporte para Groq y Google AI Studio; si el usuario carga su propia API key, se usa en lugar de la del servidor
 - **Rate limiting** — límite diario de uso gratuito por tipo de uso: chat y transcripción de audio mantienen cuotas separadas
 
 ### Flujo del agente
 
-`parse` interpreta únicamente el último mensaje y devuelve un parche estructurado usando códigos cortos por request para cuentas y categorías. Luego el grafo deriva a una respuesta conversacional o a `resolve`, que combina el parche con el `pending_draft`, valida y resuelve IDs, infiere la cuenta usada recientemente cuando corresponde y devuelve un `draft` o una `clarification`. El frontend conserva el borrador parcial entre turnos mediante `pending_draft`; el servidor no mantiene estado conversacional.
+`parse` interpreta únicamente el último mensaje y devuelve un parche estructurado usando códigos cortos por request para cuentas y categorías. Según el `kind` del parche, el grafo deriva a `resolve` (transacciones), `run_query` (consultas sobre datos) o una respuesta conversacional. `resolve` combina el parche con el `pending_draft`, valida y resuelve IDs, infiere la cuenta usada recientemente cuando corresponde y devuelve un `draft` o una `clarification`. `run_query` recibe un `QuerySpec` estructurado, resuelve los filtros y ejecuta una agregación siempre acotada al usuario autenticado: nunca hay SQL generado por el LLM. Las consultas consideran solo movimientos con `affects_balance`, excluyen transferencias y no mezclan monedas. Los períodos relativos ("este mes", "el mes pasado", etc.) se calculan con la fecha de Argentina (`America/Argentina/Buenos_Aires`); las consultas sin límite de fecha usan `all_time`. Las consultas de categorías distinguen las usadas (más o menos usadas) de las nunca usadas: estas últimas parten de las categorías del usuario y usan un `LEFT JOIN` contra los movimientos filtrados, así aparecen también las que no tienen ninguno.
+
+El frontend conserva el borrador parcial entre turnos mediante `pending_draft`; el servidor no mantiene estado conversacional. Las consultas son de un solo turno y no modifican el borrador pendiente.
 
 La respuesta `draft` no escribe en la base de datos: el frontend la muestra y crea la transacción cuando el usuario confirma.
 

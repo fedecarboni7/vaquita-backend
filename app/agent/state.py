@@ -14,3 +14,4 @@ class AgentState(MessagesState):
     response_payload: dict[str, Any] | None = None
     missing_fields: list[str] = []
     inferred_fields: list[str] = []
+    query_meta: dict[str, Any] | None = None

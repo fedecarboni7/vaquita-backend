@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, StateGraph
 
 from app.agent.llm import get_llm
-from app.agent.nodes import handle_chat, parse, resolve
+from app.agent.nodes import handle_chat, parse, resolve, run_query
 from app.agent.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -16,6 +16,10 @@ def _route_after_parse(state: AgentState) -> str:
     parse_output = state.get("parse_output")
     if parse_output is None or parse_output.kind == "chat":
         return "handle_chat"
+    if parse_output.kind == "query":
+        if getattr(parse_output, "query", None) is None:
+            return "handle_chat"
+        return "run_query"
     return "resolve"
 
 
@@ -24,6 +28,7 @@ def _build_graph() -> StateGraph:
 
     graph.add_node("parse", parse)
     graph.add_node("handle_chat", handle_chat)
+    graph.add_node("run_query", run_query)
     graph.add_node("resolve", resolve)
 
     graph.set_entry_point("parse")
@@ -32,11 +37,13 @@ def _build_graph() -> StateGraph:
         _route_after_parse,
         {
             "handle_chat": "handle_chat",
+            "run_query": "run_query",
             "resolve": "resolve",
         },
     )
 
     graph.add_edge("handle_chat", END)
+    graph.add_edge("run_query", END)
     graph.add_edge("resolve", END)
 
     return graph.compile()
@@ -84,19 +91,30 @@ async def run_agent(
     if result.get("response_payload") is not None:
         tx_type = result["response_payload"].get("type", tx_type)
 
-    logger.info(
-        "agent_turn",
-        extra={
-            "kind": "transaction" if tx_type is not None else getattr(parse_output, "kind", "chat"),
-            "tx_type": tx_type,
-            "outcome": outcome,
-            "missing_fields": result.get("missing_fields") or [],
-            "inferred_fields": result.get("inferred_fields") or [],
-            "had_pending_draft": pending_draft is not None,
-            "starts_new_transaction": getattr(parse_output, "starts_new_transaction", False),
-            "provider_model": getattr(llm, "model_name", getattr(llm, "model", provider)),
-        },
-    )
+    kind = "transaction" if tx_type is not None else getattr(parse_output, "kind", "chat")
+    log_extra = {
+        "kind": kind,
+        "tx_type": tx_type,
+        "outcome": outcome,
+        "missing_fields": result.get("missing_fields") or [],
+        "inferred_fields": result.get("inferred_fields") or [],
+        "had_pending_draft": pending_draft is not None,
+        "starts_new_transaction": getattr(parse_output, "starts_new_transaction", False),
+        "provider_model": getattr(llm, "model_name", getattr(llm, "model", provider)),
+    }
+    if kind == "query":
+        query_meta = result.get("query_meta") or {}
+        log_extra.update(
+            {
+                "query_metric": query_meta.get("query_metric"),
+                "query_group_by": query_meta.get("query_group_by"),
+                "query_period": query_meta.get("query_period"),
+                "query_filter_count": query_meta.get("query_filter_count"),
+                "query_status": query_meta.get("query_status"),
+            }
+        )
+
+    logger.info("agent_turn", extra=log_extra)
 
     return {
         "response_type": outcome,

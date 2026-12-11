@@ -1,3 +1,4 @@
+import uuid
 from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -47,6 +48,8 @@ class AgentContext:
     income_subcategory_code_to_id: dict[str, dict[str, str]] = field(default_factory=dict)
     income_subcategory_id_to_name: dict[str, str] = field(default_factory=dict)
     last_used_account_ids: dict[tuple[str, str], str] = field(default_factory=dict)
+    user_id: uuid.UUID | None = None
+    session: AsyncSession | None = None
 
 
 def _split_current_and_history(messages: list[ChatMessageIn]) -> tuple[str, list[dict] | None]:
@@ -228,6 +231,8 @@ async def _build_chat_context(current_user: User, session: AsyncSession) -> Agen
         income_subcategory_code_to_id=income_subcategory_code_to_id,
         income_subcategory_id_to_name=income_subcategory_id_to_name,
         last_used_account_ids=last_used_account_ids,
+        user_id=current_user.id,
+        session=session,
     )
 
 
