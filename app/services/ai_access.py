@@ -5,6 +5,8 @@ from datetime import date
 
 from cryptography.exceptions import InvalidTag
 from fastapi import HTTPException, status
+from groq import RateLimitError as GroqRateLimitError
+from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -124,7 +126,26 @@ async def resolve_api_credentials(
     return ResolvedApiCredentials(provider="groq", api_key=settings.GROQ_API_KEY)
 
 
+def is_llm_provider_rate_limit_error(error: Exception) -> bool:
+    if isinstance(error, GroqRateLimitError):
+        return True
+
+    status_code = getattr(error, "status_code", None)
+    if status_code == 429:
+        return True
+
+    if isinstance(error, ChatGoogleGenerativeAIError):
+        text = str(error).upper()
+        if "429" in text or "RESOURCE_EXHAUSTED" in text:
+            return True
+
+    return False
+
+
 def is_llm_provider_auth_error(error: Exception) -> bool:
+    if is_llm_provider_rate_limit_error(error):
+        return False
+
     status_code = getattr(error, "status_code", None)
     if status_code in {400, 401, 403}:
         return True

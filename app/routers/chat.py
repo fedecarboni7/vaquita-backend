@@ -1,9 +1,9 @@
+import asyncio
+import logging
 import uuid
 from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from groq import RateLimitError as GroqRateLimitError
-from langchain_google_genai.chat_models import ChatGoogleGenerativeAIError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -23,8 +23,11 @@ from app.services.ai_access import (
     INVALID_API_KEY_MESSAGE,
     ResolvedApiCredentials,
     is_llm_provider_auth_error,
+    is_llm_provider_rate_limit_error,
     resolve_api_credentials,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -66,6 +69,51 @@ def _split_current_and_history(messages: list[ChatMessageIn]) -> tuple[str, list
 
 def _is_byok(resolved_credentials: ResolvedApiCredentials) -> bool:
     return resolved_credentials.api_key != settings.GROQ_API_KEY
+
+
+_RATE_LIMIT_BACKOFF_SECONDS = (2.0, 4.0)
+_RATE_LIMIT_MAX_SLEEP_SECONDS = 10.0
+_SERVER_RATE_LIMIT_MESSAGE = (
+    "El proveedor de IA alcanzó su límite de uso por un momento. "
+    "No es un problema de tu conexión. Probá de nuevo en unos segundos."
+)
+_BYOK_RATE_LIMIT_MESSAGE = (
+    "Alcanzaste el límite de tu modelo principal y del modelo de respaldo. Intentá de nuevo más tarde."
+)
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    value = headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if seconds < 0:
+        return None
+    return seconds
+
+
+def _rate_limit_exhausted_message(*, is_byok: bool) -> str:
+    return _BYOK_RATE_LIMIT_MESSAGE if is_byok else _SERVER_RATE_LIMIT_MESSAGE
+
+
+def _log_invalid_api_key(*, exc: Exception, provider: str, is_byok: bool, fallback_used: bool) -> None:
+    logger.warning(
+        "chat_invalid_api_key",
+        extra={
+            "error_type": type(exc).__name__,
+            "status_code": getattr(exc, "status_code", None),
+            "provider": provider,
+            "is_byok": is_byok,
+            "fallback_used": fallback_used,
+        },
+    )
 
 
 def _sanitize_pending_draft(pending_draft: PendingDraft | None, ctx: AgentContext) -> dict | None:
@@ -248,100 +296,61 @@ async def _process_chat_message(
     pending_draft: PendingDraft | None,
 ) -> dict:
     context = await _build_chat_context(current_user=current_user, session=session)
-    try:
-        return await run_agent(
+    sanitized_pending_draft = _sanitize_pending_draft(pending_draft, context)
+
+    async def _run(*, llm_override=None) -> dict:
+        result = await run_agent(
             message=current_message,
             provider=provider,
             api_key=api_key,
             history=history,
-            pending_draft=_sanitize_pending_draft(pending_draft, context),
+            pending_draft=sanitized_pending_draft,
             agent_context=context,
+            llm_override=llm_override,
         )
-    except GroqRateLimitError:
-        if not is_byok:
-            return {
-                "response_type": "answer",
-                "message": (
-                    "Alcanzaste el límite diario de tokens de tu API key de Groq. "
-                    "Podés volver a intentarlo mañana o cambiar de proveedor en Configuración."
-                ),
-                "data": None,
-            }
-        fallback_llm = get_fallback_llm(provider=provider, api_key=api_key)
-        if fallback_llm is None:
-            return {
-                "response_type": "answer",
-                "message": (
-                    "Alcanzaste el límite diario de tokens de tu API key de Groq. "
-                    "Podés volver a intentarlo mañana o cambiar de proveedor en Configuración."
-                ),
-                "data": None,
-            }
-        try:
-            result = await run_agent(
-                message=current_message,
-                provider=provider,
-                api_key=api_key,
-                history=history,
-                pending_draft=_sanitize_pending_draft(pending_draft, context),
-                agent_context=context,
-                llm_override=fallback_llm,
-            )
+        if llm_override is not None:
             result["fallback_used"] = True
-            return result
-        except GroqRateLimitError:
-            return {
-                "response_type": "answer",
-                "message": (
-                    "Alcanzaste el límite de tu modelo principal y del modelo de respaldo. Intentá de nuevo más tarde."
-                ),
-                "data": None,
-            }
-    except ChatGoogleGenerativeAIError as exc:
-        if "429" in str(exc):
-            if not is_byok:
-                return {
-                    "response_type": "answer",
-                    "message": (
-                        "Alcanzaste el límite diario de tu API key de Google AI Studio. "
-                        "Podés volver a intentarlo mañana o cambiar de proveedor en Configuración."
-                    ),
-                    "data": None,
-                }
-            fallback_llm = get_fallback_llm(provider=provider, api_key=api_key)
-            if fallback_llm is None:
-                return {
-                    "response_type": "answer",
-                    "message": (
-                        "Alcanzaste el límite diario de tu API key de Google AI Studio. "
-                        "Podés volver a intentarlo mañana o cambiar de proveedor en Configuración."
-                    ),
-                    "data": None,
-                }
-            try:
-                result = await run_agent(
-                    message=current_message,
-                    provider=provider,
-                    api_key=api_key,
-                    history=history,
-                    pending_draft=_sanitize_pending_draft(pending_draft, context),
-                    agent_context=context,
-                    llm_override=fallback_llm,
-                )
-                result["fallback_used"] = True
-                return result
-            except ChatGoogleGenerativeAIError as fallback_exc:
-                if "429" in str(fallback_exc):
-                    return {
-                        "response_type": "answer",
-                        "message": (
-                            "Alcanzaste el límite de tu modelo principal y del modelo de respaldo. "
-                            "Intentá de nuevo más tarde."
-                        ),
-                        "data": None,
-                    }
+        return result
+
+    try:
+        return await _run()
+    except Exception as exc:
+        if not is_llm_provider_rate_limit_error(exc):
+            raise
+
+    fallback_llm = get_fallback_llm(provider=provider, api_key=api_key)
+    if fallback_llm is None:
+        return {
+            "response_type": "answer",
+            "message": _rate_limit_exhausted_message(is_byok=is_byok),
+            "data": None,
+        }
+
+    total_sleep_seconds = 0.0
+    for attempt in range(3):
+        try:
+            return await _run(llm_override=fallback_llm)
+        except Exception as exc:
+            if not is_llm_provider_rate_limit_error(exc):
+                setattr(exc, "_vaquita_fallback_used", True)
                 raise
-        raise
+            if attempt >= 2:
+                break
+
+            wait_seconds = _retry_after_seconds(exc)
+            if wait_seconds is None:
+                wait_seconds = _RATE_LIMIT_BACKOFF_SECONDS[attempt]
+            remaining_budget = _RATE_LIMIT_MAX_SLEEP_SECONDS - total_sleep_seconds
+            if wait_seconds > remaining_budget:
+                break
+            await asyncio.sleep(wait_seconds)
+            total_sleep_seconds += wait_seconds
+
+    return {
+        "response_type": "answer",
+        "message": _rate_limit_exhausted_message(is_byok=is_byok),
+        "data": None,
+    }
 
 
 def _build_chat_response(
@@ -371,6 +380,7 @@ async def chat(
         session=session,
         usage_type=UsageType.chat,
     )
+    byok = _is_byok(resolved_credentials)
     try:
         result = await _process_chat_message(
             current_message=current_message,
@@ -379,13 +389,30 @@ async def chat(
             history=history,
             current_user=current_user,
             session=session,
-            is_byok=_is_byok(resolved_credentials),
+            is_byok=byok,
             pending_draft=body.pending_draft,
         )
     except HTTPException:
         raise
     except Exception as exc:
+        fallback_used = bool(getattr(exc, "_vaquita_fallback_used", False))
+        if is_llm_provider_rate_limit_error(exc):
+            # Rate limits should be handled inside _process_chat_message; keep a safe fallback.
+            return _build_chat_response(
+                {
+                    "response_type": "answer",
+                    "message": _rate_limit_exhausted_message(is_byok=byok),
+                    "data": None,
+                    "fallback_used": fallback_used,
+                }
+            )
         if is_llm_provider_auth_error(exc):
+            _log_invalid_api_key(
+                exc=exc,
+                provider=resolved_credentials.provider,
+                is_byok=byok,
+                fallback_used=fallback_used,
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=INVALID_API_KEY_MESSAGE,
