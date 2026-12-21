@@ -5,10 +5,12 @@ import io
 from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_FLOOR
+from typing import Annotated, Literal
 
 import filetype
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import StreamingResponse
+from pydantic import BeforeValidator
 from sqlalchemy import func, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -27,6 +29,14 @@ from app.schemas.expenses import (
     TransactionResponse,
     TransactionUpdate,
 )
+from app.schemas.expense_summary import ExpenseSummaryResponse
+from app.services.expense_filters import apply_transaction_filters, validate_currency
+from app.services.expense_summary import (
+    build_expense_summary_query,
+    parse_month_bounds,
+    pivot_expense_summary,
+    validate_month_shape,
+)
 from app.services.r2 import delete_receipt, get_receipt_signed_url, upload_receipt
 from app.services.upload_rate_limit import check_and_increment_upload_usage
 
@@ -34,6 +44,8 @@ router = APIRouter(prefix="/expenses", tags=["expenses"])
 MONEY_SCALE = Decimal("0.01")
 RECEIPT_MAX_SIZE_BYTES = 1 * 1024 * 1024
 RECEIPT_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MonthParam = Annotated[str, BeforeValidator(validate_month_shape)]
+CurrencyParam = Annotated[Literal["ARS", "USD"], BeforeValidator(validate_currency)]
 logger = logging.getLogger(__name__)
 
 
@@ -347,6 +359,50 @@ async def get_available_months(
     return [bucket.strftime("%Y-%m") for bucket in result.scalars()]
 
 
+@router.get("/summary", response_model=ExpenseSummaryResponse)
+async def get_expenses_summary(
+    month: MonthParam = Query(..., pattern=r"^\d{4}-\d{2}$"),
+    types: list[TransactionType] | None = Query(None),
+    account_ids: list[uuid.UUID] | None = Query(None),
+    category_ids: list[uuid.UUID] | None = Query(None),
+    subcategory_ids: list[uuid.UUID] | None = Query(None),
+    uncategorized: bool = Query(False),
+    no_subcategory: bool = Query(False),
+    search: str | None = Query(None),
+    current_user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_session),
+) -> ExpenseSummaryResponse:
+    month_start, month_end = parse_month_bounds(month)
+    query = build_expense_summary_query(user_id=current_user.id)
+    # The shared list filter owns month, type, account, category and subcategory
+    # semantics. For "sin categoría"/"sin subcategoría" the list omits the ID
+    # filters, so the summary does the same and applies the OR logic below.
+    query = _apply_list_expenses_filters(
+        query,
+        date_from=month_start,
+        date_to=month_end,
+        category=None,
+        category_ids=None if uncategorized else category_ids,
+        subcategory_id=None,
+        subcategory_ids=None if no_subcategory else subcategory_ids,
+        account=None,
+        account_id=None,
+        account_ids=account_ids,
+        type=None,
+        types=types,
+    )
+    query = apply_transaction_filters(
+        query,
+        uncategorized=uncategorized,
+        category_ids=category_ids,
+        no_subcategory=no_subcategory,
+        subcategory_ids=subcategory_ids,
+        search=search,
+    )
+    result = await session.execute(query)
+    return ExpenseSummaryResponse(month=month, totals=pivot_expense_summary(result.all()))
+
+
 @router.get("", response_model=PaginatedTransactionsResponse)
 async def list_expenses(
     date_from: date | None = Query(None),
@@ -360,25 +416,40 @@ async def list_expenses(
     account_ids: list[uuid.UUID] | None = Query(None),
     type: str | None = Query(None),
     types: list[TransactionType] | None = Query(None),
+    search: str | None = Query(None),
+    uncategorized: bool = Query(False),
+    no_subcategory: bool = Query(False),
+    currency: CurrencyParam | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     current_user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
 ) -> PaginatedTransactionsResponse:
     base_query = select(Transaction).where(Transaction.user_id == current_user.id)
+    # As in the summary, "sin categoría"/"sin subcategoría" replace the ID
+    # filters with an OR/null condition applied by the shared filter helper.
     base_query = _apply_list_expenses_filters(
         base_query,
         date_from=date_from,
         date_to=date_to,
         category=category,
-        category_ids=category_ids,
+        category_ids=None if uncategorized else category_ids,
         subcategory_id=subcategory_id,
-        subcategory_ids=subcategory_ids,
+        subcategory_ids=None if no_subcategory else subcategory_ids,
         account=account,
         account_id=account_id,
         account_ids=account_ids,
         type=type,
         types=types,
+    )
+    base_query = apply_transaction_filters(
+        base_query,
+        uncategorized=uncategorized,
+        category_ids=category_ids,
+        no_subcategory=no_subcategory,
+        subcategory_ids=subcategory_ids,
+        search=search,
+        currency=currency,
     )
 
     count_result = await session.execute(select(func.count()).select_from(base_query.subquery()))
@@ -391,7 +462,11 @@ async def list_expenses(
             selectinload(Transaction.source_account),
             selectinload(Transaction.destination_account),
         )
-        .order_by(Transaction.expense_date.desc(), Transaction.created_at.desc())
+        .order_by(
+            Transaction.expense_date.desc(),
+            Transaction.created_at.desc(),
+            Transaction.id.desc(),
+        )
         .limit(limit)
         .offset(offset)
     )
