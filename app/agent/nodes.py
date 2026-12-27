@@ -8,7 +8,7 @@ from langchain_core.messages import AIMessage, SystemMessage
 from langchain_groq import ChatGroq
 from pydantic import ValidationError, create_model
 
-from app.agent.prompts import PARSE_PROMPT
+from app.agent.prompts import PARSE_CONTEXT_PROMPT, PARSE_PROMPT
 from app.agent.schemas import ParseOutput, QuerySpec
 from app.agent.state import AgentState
 from app.services.query_aggregations import build_query_statement, format_query_result, resolve_period
@@ -157,14 +157,21 @@ def parse(state: AgentState) -> dict:
         else:
             income_category_lines.append(f"{code} {name}")
 
-    prompt = PARSE_PROMPT.replace("{accounts}", account_text)
-    prompt = prompt.replace("{expense_categories}", "; ".join(expense_category_lines) or "Sin categorías de gastos.")
-    prompt = prompt.replace("{income_categories}", "; ".join(income_category_lines) or "Sin categorías de ingresos.")
-    prompt = prompt.replace("{today}", date.today().isoformat())
-    prompt = prompt.replace("{pending_draft}", _render_pending_draft(state.get("pending_draft")))
+    context_prompt = PARSE_CONTEXT_PROMPT.replace("{accounts}", account_text)
+    context_prompt = context_prompt.replace(
+        "{expense_categories}", "; ".join(expense_category_lines) or "Sin categorías de gastos."
+    )
+    context_prompt = context_prompt.replace(
+        "{income_categories}", "; ".join(income_category_lines) or "Sin categorías de ingresos."
+    )
+    context_prompt = context_prompt.replace("{today}", date.today().isoformat())
+    context_prompt = context_prompt.replace("{pending_draft}", _render_pending_draft(state.get("pending_draft")))
 
     try:
-        result = _invoke_with_retry(llm_model, [SystemMessage(content=prompt), *state["messages"]])
+        result = _invoke_with_retry(
+            llm_model,
+            [SystemMessage(content=PARSE_PROMPT), SystemMessage(content=context_prompt), *state["messages"]],
+        )
         return {"parse_output": result}
     except _PARSE_RETRYABLE_ERRORS:
         fallback = ParseOutput(kind="chat", reply=PARSE_FAILURE_MESSAGE)

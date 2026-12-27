@@ -18,6 +18,7 @@ class _TokenUsageCallback(BaseCallbackHandler):
     def __init__(self) -> None:
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
+        self.cached_tokens: int | None = None
 
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         generations = response.generations
@@ -27,6 +28,14 @@ class _TokenUsageCallback(BaseCallbackHandler):
         usage_metadata = getattr(message, "usage_metadata", None) or {}
         self.input_tokens = usage_metadata.get("input_tokens")
         self.output_tokens = usage_metadata.get("output_tokens")
+        input_details = usage_metadata.get("input_token_details") or {}
+        cached_tokens = input_details.get("cache_read")
+        if cached_tokens is None:
+            raw_usage = (response.llm_output or {}).get("token_usage") or {}
+            cached_tokens = (raw_usage.get("prompt_tokens_details") or {}).get("cached_tokens") or (
+                raw_usage.get("input_tokens_details") or {}
+            ).get("cached_tokens")
+        self.cached_tokens = cached_tokens
 
 
 def _route_after_parse(state: AgentState) -> str:
@@ -122,6 +131,7 @@ async def run_agent(
         "provider_model": getattr(llm, "model_name", getattr(llm, "model", provider)),
         "input_tokens": token_usage.input_tokens,
         "output_tokens": token_usage.output_tokens,
+        "cached_tokens": token_usage.cached_tokens,
     }
     if kind == "query":
         query_meta = result.get("query_meta") or {}
