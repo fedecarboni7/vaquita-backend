@@ -1,8 +1,10 @@
 import logging
 from typing import Any
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import LLMResult
 from langgraph.graph import END, StateGraph
 
 from app.agent.llm import get_llm
@@ -10,6 +12,21 @@ from app.agent.nodes import handle_chat, parse, resolve, run_query
 from app.agent.state import AgentState
 
 logger = logging.getLogger(__name__)
+
+
+class _TokenUsageCallback(BaseCallbackHandler):
+    def __init__(self) -> None:
+        self.input_tokens: int | None = None
+        self.output_tokens: int | None = None
+
+    def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
+        generations = response.generations
+        if not generations or not generations[0]:
+            return
+        message = getattr(generations[0][0], "message", None)
+        usage_metadata = getattr(message, "usage_metadata", None) or {}
+        self.input_tokens = usage_metadata.get("input_tokens")
+        self.output_tokens = usage_metadata.get("output_tokens")
 
 
 def _route_after_parse(state: AgentState) -> str:
@@ -73,13 +90,15 @@ async def run_agent(
     messages.append(HumanMessage(content=message))
     llm = llm_override or get_llm(provider=provider, api_key=api_key)
 
+    token_usage = _TokenUsageCallback()
     result = await _agent.ainvoke(
         {
             "messages": messages,
             "llm": llm,
             "pending_draft": pending_draft,
             "agent_context": agent_context,
-        }
+        },
+        config={"callbacks": [token_usage]},
     )
 
     last_ai_message = result["messages"][-1]
@@ -101,6 +120,8 @@ async def run_agent(
         "had_pending_draft": pending_draft is not None,
         "starts_new_transaction": getattr(parse_output, "starts_new_transaction", False),
         "provider_model": getattr(llm, "model_name", getattr(llm, "model", provider)),
+        "input_tokens": token_usage.input_tokens,
+        "output_tokens": token_usage.output_tokens,
     }
     if kind == "query":
         query_meta = result.get("query_meta") or {}

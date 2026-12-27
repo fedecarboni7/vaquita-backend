@@ -147,7 +147,7 @@ def is_llm_provider_auth_error(error: Exception) -> bool:
         return False
 
     status_code = getattr(error, "status_code", None)
-    if status_code in {400, 401, 403}:
+    if status_code in {401, 403}:
         return True
 
     if isinstance(error, ValueError) and "unsupported provider" in str(error).lower():
@@ -158,6 +158,9 @@ def is_llm_provider_auth_error(error: Exception) -> bool:
         "invalid api key",
         "api key is invalid",
         "incorrect api key",
+        "api key not valid",
+        "api_key_invalid",
+        "invalid_api_key",
         "authentication",
         "unauthorized",
         "forbidden",

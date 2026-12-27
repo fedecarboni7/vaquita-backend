@@ -5,6 +5,7 @@ from uuid import UUID
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, SystemMessage
+from langchain_groq import ChatGroq
 from pydantic import ValidationError, create_model
 
 from app.agent.prompts import PARSE_PROMPT
@@ -15,6 +16,7 @@ from app.services.reminder_recurrence import get_argentina_today
 
 logger = logging.getLogger(__name__)
 
+PARSE_FAILURE_MESSAGE = "Uy, no pude entender eso. ¿Me lo repetís con otras palabras?"
 _PARSE_RETRYABLE_ERRORS = (ValidationError, OutputParserException, ValueError, TypeError)
 
 
@@ -123,7 +125,11 @@ def parse(state: AgentState) -> dict:
     llm = _get_runtime_llm(state)
     ctx = state.get("agent_context")
     schema = _build_parse_model(ctx)
-    llm_model = llm.with_structured_output(schema)
+    llm_model = (
+        llm.with_structured_output(schema, method="json_schema")
+        if isinstance(llm, ChatGroq)
+        else llm.with_structured_output(schema)
+    )
 
     account_lines = []
     if getattr(ctx, "account_codes", {}):
@@ -161,7 +167,7 @@ def parse(state: AgentState) -> dict:
         result = _invoke_with_retry(llm_model, [SystemMessage(content=prompt), *state["messages"]])
         return {"parse_output": result}
     except _PARSE_RETRYABLE_ERRORS:
-        fallback = ParseOutput(kind="chat", reply="Uy, no pude entender eso. ¿Me lo repetís con otras palabras?")
+        fallback = ParseOutput(kind="chat", reply=PARSE_FAILURE_MESSAGE)
         return {
             "parse_output": fallback,
             "messages": [AIMessage(content=fallback.reply)],

@@ -4,12 +4,14 @@ import uuid
 from dataclasses import dataclass, field
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from groq import BadRequestError as GroqBadRequestError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.agent.graph import run_agent
 from app.agent.llm import get_fallback_llm
+from app.agent.nodes import PARSE_FAILURE_MESSAGE
 from app.auth import get_current_user
 from app.config import settings
 from app.database import get_session
@@ -101,6 +103,14 @@ def _retry_after_seconds(exc: Exception) -> float | None:
 
 def _rate_limit_exhausted_message(*, is_byok: bool) -> str:
     return _BYOK_RATE_LIMIT_MESSAGE if is_byok else _SERVER_RATE_LIMIT_MESSAGE
+
+
+def _is_retryable_groq_bad_request(exc: Exception) -> bool:
+    return (
+        isinstance(exc, GroqBadRequestError)
+        and not is_llm_provider_auth_error(exc)
+        and not is_llm_provider_rate_limit_error(exc)
+    )
 
 
 def _log_invalid_api_key(*, exc: Exception, provider: str, is_byok: bool, fallback_used: bool) -> None:
@@ -315,6 +325,17 @@ async def _process_chat_message(
     try:
         return await _run()
     except Exception as exc:
+        if _is_retryable_groq_bad_request(exc):
+            try:
+                return await _run()
+            except Exception as retry_exc:
+                if _is_retryable_groq_bad_request(retry_exc):
+                    return {
+                        "response_type": "answer",
+                        "message": PARSE_FAILURE_MESSAGE,
+                        "data": None,
+                    }
+                exc = retry_exc
         if not is_llm_provider_rate_limit_error(exc):
             raise
 
